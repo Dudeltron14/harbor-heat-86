@@ -389,6 +389,7 @@ function addNeonDressing(group: THREE.Group, b: BuildingDef): void {
       group.add(side);
     }
   }
+  if (b.noRoofBeacon) return;
   const beacon = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.6, 0.6), neonMaterial(0xff2030, 4));
   beacon.position.set(b.width * 0.3, b.height + (b.crownHeight ?? 0) + 0.4, b.depth * 0.3);
   group.add(beacon);

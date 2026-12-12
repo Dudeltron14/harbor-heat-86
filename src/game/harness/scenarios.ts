@@ -15,6 +15,7 @@ import { HARBOR_CITY } from '../data/harborCity';
 import { GameSimulation } from '../sim/simulation';
 import { buildSolidColliders, querySupportSurface } from '../sim/math';
 import { createNorthExchange } from '../data/northExchange';
+import { FIRST_UNIT_BAY, HIDEOUT_AREAS } from '../data/hideoutAreas';
 import { stepAgentOnFoot } from '../sim/agentPhysics';
 import { stepVehiclePhysics } from '../sim/vehiclePhysics';
 import { validateCitySpatialInvariants } from '../sim/spatialValidator';
@@ -374,8 +375,9 @@ const scenarios: Scenario[] = [
     name: 'starter garages: every bay spawns, parks next to neighbors, and returns players to its own hideout',
     run: () => {
       const city = createNorthExchange();
-      expect(city.garageBays.length === 8, 'preview should have eight personal starter bays');
-      for (const bay of city.garageBays) {
+      const starters = city.garageBays.filter(({ bayIndex }) => bayIndex < FIRST_UNIT_BAY);
+      expect(starters.length === 8, 'preview should have eight personal starter bays');
+      for (const bay of starters) {
         const sim = new GameSimulation(`scenario-starter-bay-${bay.bayIndex}`, undefined, city, undefined, bay.bayIndex);
         try {
           const car = sim.getLocalVehicle()!;
@@ -386,7 +388,7 @@ const scenarios: Scenario[] = [
           expect(sim.career.bayIndex === bay.bayIndex && car.pos.x === bay.x && car.pos.z === bay.z, 'driver should spawn at the selected bay');
           expect(entry.x === bay.x && garage.interior?.role === 'hideout', 'the selected garage should have a walkable hideout');
           expect(gpsPlaces(sim.city).find(({ kind }) => kind === 'hideout')?.x === entry.x, 'GPS should pin the selected hideout');
-          for (const neighbor of city.garageBays.filter((other) => Math.abs(other.bayIndex - bay.bayIndex) === 1)) {
+          for (const neighbor of starters.filter((other) => Math.abs(other.bayIndex - bay.bayIndex) === 1)) {
             sim.vehicles.push({ ...car, id: `test_neighbor_${neighbor.bayIndex}`, driverId: null, ownerId: null,
               pos: { x: neighbor.x, y: car.pos.y, z: neighbor.z }, vel: { ...car.vel }, lastSafePos: { ...car.lastSafePos },
             });
@@ -408,6 +410,64 @@ const scenarios: Scenario[] = [
           expect(local.pos.x === returnPoint.x && local.pos.z === returnPoint.z, 'on-foot return should land in the selected garage');
           sim.step(createEmptyPlayerInput(), 1 / 60);
           expect(local.insideBuildingId === expectedBay, 'return should be inside the selected hideout');
+        } finally {
+          sim.dispose();
+        }
+      }
+    },
+  },
+  {
+    name: 'hideout areas (#108): drive through each gate into every unit, pick a unit as home, and climb to the overwatch',
+    run: (h) => {
+      const city = h.sim.city;
+      const colliders = buildSolidColliders(city);
+      const car = h.sim.getLocalVehicle()!;
+      const input = { ...createEmptyPlayerInput(), throttle: 0.45 };
+      // drive straight at each point in turn until the car has passed it
+      const driveThrough = (points: { x: number; z: number }[]) => {
+        for (const p of points) {
+          const [dx, dz] = [p.x - car.pos.x, p.z - car.pos.z];
+          if (Math.hypot(dx, dz) < 0.5) continue;
+          car.yaw = Math.atan2(dx, dz);
+          car.vel = { x: 0, y: 0, z: 0 };
+          let i = 0;
+          for (; i < 900 && (p.x - car.pos.x) * dx + (p.z - car.pos.z) * dz > 0; i++) stepVehiclePhysics(car, input, city, colliders, 1 / 60);
+          expect(i < 900, `car stalled at ${car.pos.x.toFixed(1)}, ${car.pos.z.toFixed(1)} short of ${p.x.toFixed(1)}, ${p.z.toFixed(1)}`);
+        }
+      };
+      const foot = h.sim.getLocalAgent();
+      for (const area of HIDEOUT_AREAS) {
+        const units = city.buildings.filter(({ id }) => id.startsWith(`${area.id}_unit_`));
+        expect(units.length >= 3 && units.length <= 4 && units.every((u) => u.interior?.role === 'hideout'), `${area.id} should have three or four hideout units`);
+        for (const unit of units) {
+          const { front_entry: door, return_walkway: inside } = city.sites.find(({ id }) => id === unit.id)!.nodes;
+          const [start, ...via] = door.approach!.via;
+          car.pos = { x: start.x, y: 0, z: start.z };
+          driveThrough([...via, door, inside]);
+          const inUnit = Math.abs(car.pos.x - unit.x) < unit.width / 2 - 1 && Math.abs(car.pos.z - unit.z) < unit.depth / 2 - 1;
+          expect(inUnit, `the car should end up inside ${unit.id} (at ${car.pos.x.toFixed(1)}, ${car.pos.z.toFixed(1)})`);
+        }
+        // the roof walk: up the stair to the parapet over the gate
+        const watch = city.sites.find(({ id }) => id === area.id)!.nodes.overwatch;
+        foot.vehicleId = null;
+        const [first, ...steps] = watch.approach!.via;
+        foot.pos = { x: first.x, y: 0, z: first.z };
+        for (const p of [...steps, watch]) {
+          for (let i = 0; i < 900 && Math.hypot(p.x - foot.pos.x, p.z - foot.pos.z) > 0.4; i++) {
+            foot.yaw = Math.atan2(p.x - foot.pos.x, p.z - foot.pos.z);
+            stepAgentOnFoot(foot, { ...createEmptyPlayerInput(), throttle: 1 }, city, colliders, 1 / 60);
+          }
+        }
+        expect(Math.hypot(watch.x - foot.pos.x, watch.z - foot.pos.z) < 0.8 && Math.abs(foot.pos.y - watch.baseY) < 0.2,
+          `${area.id}: the stair should lead to the overwatch on the roof (at ${foot.pos.x.toFixed(1)}, ${foot.pos.y.toFixed(1)}, ${foot.pos.z.toFixed(1)})`);
+      }
+      // every unit is its own home bay: picking one starts you there, with the GPS pin on it
+      for (const bay of city.garageBays.filter(({ bayIndex }) => bayIndex >= FIRST_UNIT_BAY)) {
+        const sim = new GameSimulation(`scenario-unit-bay-${bay.bayIndex}`, undefined, city, undefined, bay.bayIndex);
+        try {
+          const home = sim.city.placements.hideout.siteId;
+          const spawned = sim.getLocalVehicle()!;
+          expect(home.includes('_unit_') && spawned.pos.x === bay.x && spawned.pos.z === bay.z, `bay ${bay.bayIndex} should start at its unit (${home})`);
         } finally {
           sim.dispose();
         }

@@ -63,6 +63,8 @@ export interface BuildingDef {
   garageBayNumber?: number;
   hasHelipad?: boolean;
   crownHeight?: number;
+  /** no red beacon on the roof: it's a walkable roof (#108) */
+  noRoofBeacon?: boolean;
   crownInset?: number;
   /** If defined, building has hollow navigable walls with an open doorway and FPS interior trigger */
   interior?: InteriorDef;
